@@ -1,24 +1,40 @@
 #!/usr/bin/env python3
+"""
+rokid-mode: Zero-dependency display mode switcher for Rokid Max / Max 2 on Linux.
+Unlocks native 3840x1200 @ 90Hz & 60Hz Full-SBS alongside 2D (1080p/1200p, 60Hz/120Hz), Half-SBS, and USB soft-reset.
+Co-developed with Gemini.
+"""
+
 import ctypes
 import re
+import shutil
 import subprocess
 import sys
 import time
 
+# Naming convention: <2d|3d>[-<resolution>][-<refresh>][-halfsbs]
+# Base defaults (omitted): 1080p, 60Hz, Full-SBS (for 3D)
 MODES = {
-    "2d":      (0, "1920x1080", 60),
-    "3d":      (1, "3840x1080", 60),
-    "halfsbs": (2, "1920x1080", 60),
-    "120hz":   (3, "1920x1080", 120),
-    "3d-1200": (4, "3840x1200", 90),
+    "2d":             (0, "1920x1080", 60),
+    "2d-1200p":       (3, "1920x1200", 60),
+    "2d-120hz":       (3, "1920x1080", 120),
+    "2d-1200p-120hz": (3, "1920x1200", 120),
+    "3d":             (1, "3840x1080", 60),
+    "3d-1200p":       (5, "3840x1200", 60),
+    "3d-1200p-90hz":  (4, "3840x1200", 90),
+    "3d-halfsbs":     (2, "1920x1080", 60),
 }
 
 VENDOR_ID = 0x04D2
-PRODUCT_IDS = (0x2002, 0x162F)
+PRODUCT_IDS = (0x2002, 0x162F)  # Rokid Max 2 (0x2002), Rokid Max / Air (0x162f)
 
 
 def send_usb_mode(w_value: int) -> None:
-    lib = ctypes.CDLL("libusb-1.0.so.0")
+    try:
+        lib = ctypes.CDLL("libusb-1.0.so.0")
+    except OSError as exc:
+        sys.exit(f"Error: Could not load libusb-1.0.so.0 ({exc}).")
+
     lib.libusb_open_device_with_vid_pid.restype = ctypes.c_void_p
     lib.libusb_init(None)
 
@@ -29,7 +45,9 @@ def send_usb_mode(w_value: int) -> None:
             break
 
     if not handle:
-        sys.exit("Error: No Rokid glasses found on USB.")
+        sys.exit(
+            "Error: No Rokid glasses found on USB (check cable and /etc/udev/rules.d/99-rokid.rules)."
+        )
 
     res = lib.libusb_control_transfer(
         ctypes.c_void_p(handle),
@@ -42,55 +60,156 @@ def send_usb_mode(w_value: int) -> None:
         ctypes.c_uint32(1000),
     )
     if res < 0:
-        sys.exit(f"Error: USB control transfer failed (code {res}).")
+        sys.exit(f"Error: USB control transfer failed (libusb code {res}).")
 
 
-def find_and_apply_kscreen_mode(target_res: str, target_hz: int) -> None:
+def apply_kscreen(target_res: str, target_hz: int) -> bool:
     ansi_escape = re.compile(r"\x1B\[[0-?]*[ -/]*[@-~]")
-    # Matches "1:1920x1080@60.00" and captures ("1", "1920x1080@60.00", "60.00")
     pattern = re.compile(rf"\b(\d+):({re.escape(target_res)}@(\d+(?:\.\d+)?))")
 
-    for _ in range(15):
-        time.sleep(0.3)
-        out = subprocess.check_output(["kscreen-doctor", "-o"], text=True)
-        clean = ansi_escape.sub("", out)
+    out = subprocess.check_output(["kscreen-doctor", "-o"], text=True)
+    clean = ansi_escape.sub("", out)
 
-        current_output = None
-        for line in clean.splitlines():
-            m_out = re.match(r"^Output:\s+\d+\s+(\S+)", line)
-            if m_out:
-                current_output = m_out.group(1)
-                continue
+    current_output = None
+    for line in clean.splitlines():
+        m_out = re.match(r"^Output:\s+\d+\s+(\S+)", line)
+        if m_out:
+            current_output = m_out.group(1)
+            continue
 
-            if current_output and "Modes:" in line:
-                for mode_id, mode_label, hz_str in pattern.findall(line):
-                    if abs(float(hz_str) - target_hz) < 1.5:
-                        cmd = [
+        if current_output and "Modes:" in line:
+            for mode_id, mode_label, hz_str in pattern.findall(line):
+                if abs(float(hz_str) - target_hz) < 1.5:
+                    subprocess.run(
+                        [
                             "kscreen-doctor",
                             f"output.{current_output}.enable",
                             f"output.{current_output}.mode.{mode_id}",
                             f"output.{current_output}.scale.1",
-                        ]
-                        subprocess.run(cmd, check=True)
-                        print(f"Applied {mode_label} (mode.{mode_id}) on {current_output}")
-                        return
+                        ],
+                        check=True,
+                    )
+                    print(f"Applied {mode_label} (mode.{mode_id}) on {current_output}")
+                    return True
+    return False
+
+
+def apply_wlr_randr(target_res: str, target_hz: int) -> bool:
+    out = subprocess.check_output(["wlr-randr"], text=True)
+    pattern = re.compile(rf"^\s*{re.escape(target_res)}\s+px,\s+(\d+(?:\.\d+)?)\s+Hz")
+
+    current_output = None
+    for line in out.splitlines():
+        if line and not line[0].isspace():
+            current_output = line.split()[0]
+            continue
+
+        m_mode = pattern.match(line)
+        if current_output and m_mode:
+            hz_str = m_mode.group(1)
+            if abs(float(hz_str) - target_hz) < 1.5:
+                mode_arg = f"{target_res}@{hz_str}Hz"
+                subprocess.run(
+                    ["wlr-randr", "--output", current_output, "--on", "--mode", mode_arg, "--scale", "1"],
+                    check=True,
+                )
+                print(f"Applied {mode_arg} on {current_output}")
+                return True
+    return False
+
+
+def apply_xrandr(target_res: str, target_hz: int) -> bool:
+    out = subprocess.check_output(["xrandr", "--query"], text=True)
+    pattern = re.compile(r"^\s*(\d+x\d+)\s+(.+)$")
+
+    current_output = None
+    for line in out.splitlines():
+        m_conn = re.match(r"^(\S+)\s+connected\b", line)
+        if m_conn:
+            current_output = m_conn.group(1)
+            continue
+        if line and not line[0].isspace():
+            current_output = None
+            continue
+
+        m_mode = pattern.match(line)
+        if current_output and m_mode and m_mode.group(1) == target_res:
+            for rate_tok in re.findall(r"\d+(?:\.\d+)?", m_mode.group(2)):
+                if abs(float(rate_tok) - target_hz) < 1.5:
+                    subprocess.run(
+                        ["xrandr", "--output", current_output, "--mode", target_res, "--rate", rate_tok],
+                        check=True,
+                    )
+                    print(f"Applied {target_res}@{rate_tok}Hz on {current_output}")
+                    return True
+    return False
+
+
+def apply_display_mode(target_res: str, target_hz: int) -> None:
+    if shutil.which("kscreen-doctor"):
+        backend = apply_kscreen
+    elif shutil.which("wlr-randr"):
+        backend = apply_wlr_randr
+    elif shutil.which("xrandr"):
+        backend = apply_xrandr
+    else:
+        print(
+            f"USB mode switched. No supported CLI display tool found (kscreen-doctor/wlr-randr/xrandr); "
+            f"select {target_res}@{target_hz}Hz in your desktop settings."
+        )
+        return
+
+    for _ in range(15):
+        time.sleep(0.3)
+        if backend(target_res, target_hz):
+            return
 
     print(
-        f"Warning: USB mode switched, but {target_res}@{target_hz} did not appear in kscreen-doctor."
+        f"Warning: USB mode switched, but {target_res}@{target_hz}Hz did not appear within timeout."
     )
 
 
+def print_usage() -> None:
+    names = " | ".join(MODES.keys())
+    sys.exit(f"Usage: {sys.argv[0]} [{names} | reset | --raw <int>]")
+
+
 def main() -> None:
-    if len(sys.argv) != 2 or sys.argv[1].lower() not in MODES:
-        names = " | ".join(MODES.keys())
-        sys.exit(f"Usage: {sys.argv[0]} [{names}]")
+    if len(sys.argv) == 3 and sys.argv[1] == "--raw":
+        try:
+            raw_val = int(sys.argv[2], 0)
+        except ValueError:
+            print_usage()
+        # Normalize through 2D (0) first so firmware state transitions aren't blocked
+        send_usb_mode(0)
+        time.sleep(0.8)
+        send_usb_mode(raw_val)
+        print(f"Sent raw USB wValue={raw_val} (via 2D reset).")
+        return
+
+    if len(sys.argv) != 2:
+        print_usage()
 
     choice = sys.argv[1].lower()
+
+    if choice == "reset":
+        send_usb_mode(6)
+        print("Sent USB soft-reset (wValue=6); glasses will re-enumerate in default 2D mode.")
+        return
+
+    if choice not in MODES:
+        print_usage()
+
     w_value, target_res, target_hz = MODES[choice]
+
+    # Rokid firmware blocks direct 3D -> Half-SBS transitions unless reset through 2D (0) first
+    if choice == "3d-halfsbs":
+        send_usb_mode(0)
+        time.sleep(0.8)
 
     send_usb_mode(w_value)
     print(f"Sent USB mode '{choice}' (wValue={w_value}), waiting for EDID...")
-    find_and_apply_kscreen_mode(target_res, target_hz)
+    apply_display_mode(target_res, target_hz)
 
 
 if __name__ == "__main__":
