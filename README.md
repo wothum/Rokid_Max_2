@@ -18,7 +18,7 @@ The mode naming scheme is chosen according to the following convention <2d|3d>[-
 | `rokid-mode 2d-1200p-120hz` | `3` | `1920x1200 @ 120Hz` | Standard 2D mirrored mode |
 | `rokid-mode 3d` | `1` | `3840x1080 @ 60Hz` | Standard Side-by-Side (SBS) 1080p @ 60 Hz|
 | `rokid-mode 3d-1200p` | `5` | `3840x1200 @ 60Hz` | Full Side-by-Side (SBS) 1200p @ 60Hz |
-| `rokid-mode 3d-1200p-90hz` | `4` | `1920x1200 @ 90Hz` | Full Side-bySide (SBS) @ 90Hz|
+| `rokid-mode 3d-1200p-90hz` | `4` | `3840x1200 @ 90Hz` | Full Side-bySide (SBS) @ 90Hz|
 | `rokid-mode 3d-halfsbs` | `2` | `1920x1080 @ 60Hz` | Half Side-by-Side (SBS) 1080p @ 60Hz|
 | `rokid-mode --raw x` | `x` | `mode x=0-6` | Desired mode x  |
 | `rokid-mode reset` | `6` | `reset` | Resets Device completely |
@@ -65,7 +65,7 @@ rokid-mode 2d               # Return to 1920x1080 @  60Hz 2D
 rokid-mode 2d-1200p         # Enter     1920x1200 @  60Hz 2D
 rokid-mode 2d-120hz         # Enter     1920x1080 @ 120Hz 2D
 rokid-mode 2d-1200p-120hz   # Enter     1920x1200 @ 120Hz 2D
-rokid-mode 3d               # Enter     3840x1080 @  60Hz 2D
+rokid-mode 3d               # Enter     3840x1080 @  60Hz 3D
 rokid-mode 3d-1200p         # Enter     3840x1200 @  60Hz 3D
 rokid-mode 3d-1200p-90hz    # Enter     3840x1200 @  90Hz 3D
 rokid-mode 3d-halfsbs       # Enter     1920x1080 @  60Hz 3D
